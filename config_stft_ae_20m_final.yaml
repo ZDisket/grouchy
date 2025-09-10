@@ -1,0 +1,97 @@
+# Configuration for STFT Autoencoder at 16kHz (~20M parameters)
+# This config file contains all parameters for model, dataset, and training
+# Model has ~19.86M parameters with 2 residual blocks
+
+# Model configuration
+model:
+  # STFT parameters
+  stft_config:
+    n_fft: 1024
+    hop_length: 256
+    win_length: 1024
+  
+  # Autoencoder architecture (intermediate layers only - input/output channels are automatically set)
+  # This configuration has ~19.86M parameters with 2 residual blocks
+  channels: [128, 264]  # Intermediate channel sizes
+  strides: [2, 2]  # Downsample by 2 at each layer
+  kernel_sizes: [3, 3]
+  dilations: [1, 1]
+  activation: "snake"  # Snake activation function
+  norm: "group"  # Group normalization
+  num_groups: 8
+  bias: true
+  padding_mode: "zeros"
+  post_add_activation: true
+
+# Dataset configuration
+dataset:
+  sample_rate: 16000  # Target sample rate
+  chunk_size: 16384   # Audio chunk size in samples (about 1.024 seconds at 16kHz)
+  mono: true          # Convert to mono
+  normalize: true     # Normalize to [-1, 1]
+  file_extensions: [".wav", ".mp3", ".flac", ".aac", ".m4a", ".ogg"]
+  cache_dir: "./audio_cache"  # Directory to cache resampled files
+  min_samples: 12000  # Minimum number of samples required for a file to be included
+
+# Training configuration
+training:
+  # Basic training parameters
+  batch_size: 16
+  num_epochs: 100
+  learning_rate: 0.0002
+  adam_b1: 0.8
+  adam_b2: 0.99
+  lr_decay: 0.999
+  seed: 1234
+  fp16_run: true  # Use mixed precision training (FP16)
+  bf16_run: false # Use BF16 training (mutually exclusive with fp16_run)
+  gradient_clip: 4.0  # Gradient clipping value (0.0 to disable)
+  
+  # Loss configuration
+  loss:
+    # Add different loss functions as needed
+    mse_weight: 1.0
+    # Could add other losses like:
+    # stft_loss_weight: 0.5
+    # perceptual_loss_weight: 0.1
+  
+  # Data loading
+  num_workers: 4
+  shuffle: true
+  pin_memory: true
+  
+  # Checkpointing
+  checkpoint_interval: 5000  # Save checkpoint every N steps
+  validation_interval: 1000  # Run validation every N steps
+  save_best_only: true       # Only save checkpoints when validation loss improves
+  
+  # Logging
+  log_interval: 100          # Log training progress every N steps
+  tensorboard_log_dir: "./logs"
+  
+  # Early stopping
+  early_stopping_patience: 10  # Stop if validation loss doesn't improve for N validations
+  early_stopping_min_delta: 0.001  # Minimum change to qualify as improvement
+
+# Hardware configuration
+hardware:
+  num_gpus: 1  # Number of GPUs to use (0 for CPU only)
+  cuda_visible_devices: "0"  # Which GPUs to use (comma separated)
+
+# Paths
+paths:
+  audio_dir: "./audio_files"      # Directory containing training audio
+  checkpoint_dir: "./checkpoints" # Directory to save checkpoints
+  output_dir: "./outputs"         # Directory for output files
+  log_dir: "./logs"               # Directory for logs
+
+# Validation configuration
+validation:
+  batch_size: 4
+  num_workers: 2
+
+# Inference configuration
+inference:
+  chunk_size: 16384
+  overlap: 2048     # Overlap between chunks for seamless reconstruction
+  batch_size: 1     # Usually 1 for inference

@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="AutoImportSettings">
+    <option name="autoReloadType" value="SELECTIVE" />
+  </component>
+  <component name="ChangeListManager">
+    <list default="true" id="2965bfef-c2e5-4910-94a4-0641a0915ddb" name="Changes" comment="">
+      <change afterPath="$PROJECT_DIR$/.idea/grouchy.iml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/.idea/inspectionProfiles/Project_Default.xml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/.idea/inspectionProfiles/profiles_settings.xml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/.idea/modules.xml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/.idea/vcs.xml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/AUDIODATASET.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/CONFIGURATION.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/STFT_AUTOENCODER.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/TRAIN_STFT_AE.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/audiodataset.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/config_stft_ae_16khz.yaml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/env.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/models_ae.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/requirements.txt" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/stft.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/stft_autoencoder.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/test_audiodataset.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/test_new_train_script.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/test_outputs/original.wav" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/test_outputs/reconstructed.wav" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/test_outputs/reconstructed_separate.wav" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/test_stft_autoencoder.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/train_stft_ae.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/utils.py" afterDir="false" />
+    </list>
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="ProjectColorInfo"><![CDATA[{
+  "associatedIndex": 8
+}]]></component>
+  <component name="ProjectId" id="32RHjMyiRRLd0byxyHter2yGV5N" />
+  <component name="ProjectLevelVcsManager" settingsEditedManually="true" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "git-widget-placeholder": "master"
+  }
+}]]></component>
+  <component name="SharedIndexes">
+    <attachedChunks>
+      <set>
+        <option value="bundled-python-sdk-495700d161d3-aa17d162503b-com.jetbrains.pycharm.community.sharedIndexes.bundled-PC-243.22562.220" />
+      </set>
+    </attachedChunks>
+  </component>
+  <component name="SpellCheckerSettings" RuntimeDictionaries="0" Folders="0" CustomDictionaries="0" DefaultDictionary="application-level" UseSingleDictionary="true" transferred="true" />
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="2965bfef-c2e5-4910-94a4-0641a0915ddb" name="Changes" comment="" />
+      <created>1757376599144</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1757376599144</updated>
+    </task>
+    <servers />
+  </component>
+</project>
