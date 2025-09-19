@@ -1,0 +1,125 @@
+# Example configuration for STFT Autoencoder with learning rate warmup
+# This config file demonstrates how to use the lr_warmup_steps parameter
+
+# Model configuration
+model:
+  # STFT parameters
+  stft_config:
+    n_fft: 16
+    hop_length: 8
+    win_length: 16
+  
+  # Autoencoder architecture
+  channels: [128, 256, 128]
+  strides: [2, 2, 2]
+  kernel_sizes: [3, 9, 3]
+  dilations: [1, 1, 1]
+  activation: "snake"
+  norm: "group"
+  num_groups: 8
+  bias: true
+  padding_mode: "zeros"
+  post_add_activation: true
+
+# Dataset configuration
+dataset:
+  sample_rate: 16000
+  chunk_size: 16384
+  mono: true
+  normalize: true
+  file_extensions: [".wav", ".mp3", ".flac", ".aac", ".m4a", ".ogg"]
+  cache_dir: "./audio_cache"
+  min_samples: 12000
+
+# Training configuration
+training:
+  # Basic training parameters
+  batch_size: 16
+  num_epochs: 100
+  learning_rate: 0.0002
+  lr_warmup_steps: 1000  # Linear learning rate warmup over 1000 steps
+  adam_b1: 0.8
+  adam_b2: 0.99
+  lr_decay: 0.999
+  seed: 1234
+  fp16_run: true
+  bf16_run: false
+  gradient_clip: 4.0
+  
+  # Audio loss parameters
+  sampling_rate: 16000
+  n_fft: 1024
+  win_size: 1024
+  hop_size: 256
+  num_mels: 80
+  fmin: 0.0
+  fmax_for_loss: 8000.0
+  
+  # Mel loss weight
+  mel_loss_weight: 5.0
+  
+  # Multi-scale mel loss parameters
+  use_multi_scale_mel_loss: true
+  multi_scale_mel_win_lengths: [32, 64, 128, 256, 512, 1024]
+  multi_scale_mel_n_mels: [5, 10, 20, 40, 80, 160]
+  multi_scale_mel_hop_divisor: 4
+  multi_scale_mel_loss_mode: "l1"
+  multi_scale_mel_log_eps: 1e-5
+  multi_scale_mel_l2_weight: 1.0
+  multi_scale_mel_charbonnier_eps: 1e-6
+  multi_scale_mel_f_min: 0.0
+  multi_scale_mel_f_max: 8000.0
+  multi_scale_mel_power: 1.0
+  multi_scale_mel_log_mel: true
+  multi_scale_mel_scale: "htk"
+  multi_scale_mel_norm: null
+  multi_scale_mel_clamp_min: null
+  
+  # Original loss configuration
+  loss:
+    mse_weight: 1.0
+    recon_weight: 1.0
+    log_mag_weight: 0.1
+    cos_phase_weight: 0.1
+    sin_phase_weight: 0.1
+  
+  # Data loading
+  num_workers: 4
+  shuffle: true
+  pin_memory: true
+  
+  # Checkpointing
+  checkpoint_interval: 5000
+  validation_interval: 1000
+  save_best_only: true
+  
+  # Logging
+  log_interval: 100
+  tensorboard_log_dir: "./logs"
+  
+  # Early stopping
+  early_stopping_patience: 10
+  early_stopping_min_delta: 0.001
+
+# Hardware configuration
+hardware:
+  num_gpus: 1
+  cuda_visible_devices: "0"
+
+# Paths
+paths:
+  audio_dir: "./audio_files"
+  checkpoint_dir: "./checkpoints"
+  output_dir: "./outputs"
+  log_dir: "./logs"
+
+# Validation configuration
+validation:
+  batch_size: 4
+  num_workers: 2
+
+# Inference configuration
+inference:
+  chunk_size: 16384
+  overlap: 2048
+  batch_size: 1

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """
-STFT Autoencoder Training Script
+STFT Autoencoder Training Script with GAN Support
 
-This is a clean training script for the STFT autoencoder without any GAN components.
-It focuses purely on reconstruction loss and STFT component losses.
+This is a training script for the STFT autoencoder with optional GAN components.
+It focuses on reconstruction loss, STFT component losses, and adversarial training.
+The script supports both standard autoencoder training and GAN-based training with
+Multi-Period and Multi-Scale discriminators. It also includes optional linear 
+learning rate warmup for stable training initialization.
 """
 
 import warnings
@@ -25,6 +28,15 @@ from utils import plot_spectrogram, scan_checkpoint, load_checkpoint, save_check
 from torch.cuda.amp import autocast, GradScaler
 from tqdm import tqdm
 from audio_loss import AudioLoss
+
+# Import discriminator components
+from discriminators import (
+    MultiPeriodDiscriminator, 
+    MultiScaleDiscriminator, 
+    discriminator_loss, 
+    generator_loss, 
+    feature_loss
+)
 
 
 def get_param_num(model):
@@ -55,6 +67,17 @@ def create_model(config, device):
     ).to(device)
     
     return model
+
+
+def create_discriminators(config, device):
+    """Create discriminators from configuration."""
+    training_config = config['training']
+    use_se_blocks = training_config.get('use_se_blocks', False)
+    
+    mpd = MultiPeriodDiscriminator(use_se_blocks=use_se_blocks).to(device)
+    msd = MultiScaleDiscriminator(use_se_blocks=use_se_blocks).to(device)
+    
+    return mpd, msd
 
 
 def create_datasets(config, args):
@@ -254,6 +277,13 @@ def validate(model, val_loader, device, writer, step, training_config, dataset_c
     return val_losses
 
 
+def get_lr_scale(step, warmup_steps, learning_rate):
+    """Calculate learning rate scale for linear warmup."""
+    if warmup_steps > 0 and step < warmup_steps:
+        return float(step) / float(max(1, warmup_steps))
+    return 1.0
+
+
 def train(args):
     """Main training function."""
     # Load configuration
@@ -287,18 +317,38 @@ def train(args):
     # Initialize AudioLoss
     audio_loss_fn = AudioLoss(training_config, device).to(device)
     
-    # Setup optimizer
-    optimizer = torch.optim.AdamW(
+    # Setup optimizers
+    optimizer_g = torch.optim.AdamW(
         model.parameters(),
         lr=training_config['learning_rate'],
         betas=(training_config['adam_b1'], training_config['adam_b2'])
     )
     
-    # Setup scheduler
-    scheduler = torch.optim.lr_scheduler.ExponentialLR(
-        optimizer, 
+    # Create discriminators if adversarial training is enabled
+    use_adversarial = training_config.get('use_adversarial', False)
+    mpd, msd, optimizer_d = None, None, None
+    if use_adversarial:
+        mpd, msd = create_discriminators(config, device)
+        # Get discriminator learning rate multiplier from config, default to 4.0
+        disc_lr_multiplier = training_config.get('discriminator_lr_multiplier', 4.0)
+        optimizer_d = torch.optim.AdamW(
+            list(mpd.parameters()) + list(msd.parameters()),
+            lr=training_config['learning_rate'] * disc_lr_multiplier,
+            betas=(training_config['adam_b1'], training_config['adam_b2'])
+        )
+    
+    # Setup schedulers
+    scheduler_g = torch.optim.lr_scheduler.ExponentialLR(
+        optimizer_g, 
         gamma=training_config['lr_decay']
     )
+    
+    scheduler_d = None
+    if use_adversarial:
+        scheduler_d = torch.optim.lr_scheduler.ExponentialLR(
+            optimizer_d,
+            gamma=training_config['lr_decay']
+        )
     
     # Setup mixed precision
     scaler = GradScaler(enabled=training_config['fp16_run'])
@@ -307,17 +357,25 @@ def train(args):
     start_step = 0
     start_epoch = 0
     best_val_loss = float('inf')
+    has_reset_optimizer = False
     
     if args.checkpoint_path and os.path.exists(args.checkpoint_path):
         cp = scan_checkpoint(args.checkpoint_path, 'ae_')
         if cp:
             state_dict = load_checkpoint(cp, device)
             model.load_state_dict(state_dict['model'])
-            optimizer.load_state_dict(state_dict['optimizer'])
+            optimizer_g.load_state_dict(state_dict['optimizer_g'])
+            if use_adversarial and 'optimizer_d' in state_dict:
+                optimizer_d.load_state_dict(state_dict['optimizer_d'])
+                mpd.load_state_dict(state_dict['mpd'])
+                msd.load_state_dict(state_dict['msd'])
             start_step = state_dict['step']
             start_epoch = state_dict['epoch']
             best_val_loss = state_dict.get('best_val_loss', float('inf'))
+            has_reset_optimizer = state_dict.get('has_reset_optimizer', False)
             print(f"Resuming from checkpoint: {cp}")
+            if has_reset_optimizer:
+                print("Generator optimizer was previously reset after pretraining")
     
     # Create datasets and data loaders
     train_dataset, val_dataset = create_datasets(config, args)
@@ -361,6 +419,13 @@ def train(args):
     model.train()
     global_step = start_step
     
+    # Get adversarial training parameters
+    pretrain_steps = training_config.get('pretrain_steps', 10000)
+    pretrain_reset = training_config.get('pretrain_reset', False)
+    
+    # Track if we've already reset the optimizer
+    has_reset_optimizer = False
+    
     print("Starting training...")
     # Create progress bar for epochs
     epoch_pbar = tqdm(range(start_epoch, training_config['num_epochs']), 
@@ -371,6 +436,11 @@ def train(args):
     for epoch in epoch_pbar:
         epoch_start = time.time()
         epoch_losses = {'total': 0, 'recon': 0, 'log_mag': 0, 'cos_phase': 0, 'sin_phase': 0}
+        if use_adversarial:
+            epoch_losses.update({
+                'gen_adv': 0, 'feat_match': 0, 'disc_adv': 0,
+                'gen_s': 0, 'gen_f': 0, 'disc_s': 0, 'disc_f': 0
+            })
         
         # Create progress bar for batches within this epoch
         batch_pbar = tqdm(enumerate(train_loader), 
@@ -392,12 +462,38 @@ def train(args):
             use_fp16 = training_config.get('fp16_run', False) and not use_bf16
             use_mixed_precision = use_bf16 or use_fp16
             
+            # Check if we're in pretraining mode
+            pretraining = global_step < pretrain_steps
+            
+            # Check if we just transitioned from pretraining to adversarial training
+            if use_adversarial and pretrain_reset and not pretraining and not has_reset_optimizer:
+                print(f"Step {global_step}: Resetting generator optimizer after pretraining")
+                # Reset the generator optimizer
+                optimizer_g = torch.optim.AdamW(
+                    model.parameters(),
+                    lr=training_config['learning_rate'],
+                    betas=(training_config['adam_b1'], training_config['adam_b2'])
+                )
+                has_reset_optimizer = True
+            
+            # Apply learning rate warmup if needed
+            lr_warmup_steps = training_config.get('lr_warmup_steps', 0)
+            if lr_warmup_steps > 0:
+                lr_scale = get_lr_scale(global_step, lr_warmup_steps, training_config['learning_rate'])
+                for param_group in optimizer_g.param_groups:
+                    param_group['lr'] = training_config['learning_rate'] * lr_scale
+                if use_adversarial and optimizer_d:
+                    # Get discriminator learning rate multiplier from config, default to 4.0
+                    disc_lr_multiplier = training_config.get('discriminator_lr_multiplier', 4.0)
+                    for param_group in optimizer_d.param_groups:
+                        param_group['lr'] = training_config['learning_rate'] * disc_lr_multiplier * lr_scale
+            
             # Forward pass with mixed precision
             if use_mixed_precision:
                 with autocast(enabled=True, dtype=torch.bfloat16 if use_bf16 else None):
                     y_g_hat, latent, stft_components, reconstructed_components = model(x)
                     
-                    # Compute losses
+                    # Compute reconstruction losses
                     losses = compute_losses(
                         x, y_g_hat, stft_components, reconstructed_components,
                         training_config['loss'], silent_mask
@@ -405,11 +501,62 @@ def train(args):
                     
                     # Compute audio losses
                     audio_loss, audio_loss_dict = audio_loss_fn(x, y_g_hat)
+                    
+                    # Adversarial training steps
+                    if use_adversarial:
+                        # Discriminator training (only if not pretraining)
+                        if not pretraining:
+                            # Compute discriminator outputs
+                            # MPD - Multi-Period Discriminator
+                            y_df_hat_r, y_df_hat_g, fmap_f_r, fmap_f_g = mpd(x, y_g_hat.detach())
+                            loss_disc_f, losses_disc_f_r, losses_disc_f_g = discriminator_loss(y_df_hat_r, y_df_hat_g)
+                            
+                            # MSD - Multi-Scale Discriminator
+                            y_ds_hat_r, y_ds_hat_g, fmap_s_r, fmap_s_g = msd(x, y_g_hat.detach())
+                            loss_disc_s, losses_disc_s_r, losses_disc_s_g = discriminator_loss(y_ds_hat_r, y_ds_hat_g)
+                            
+                            # Total discriminator loss
+                            loss_disc_all = loss_disc_s + loss_disc_f
+                        else:
+                            # During pretraining, discriminator loss is zero
+                            loss_disc_all = torch.tensor(0.0, device=device)
+                        
+                        # Generator adversarial losses (only computed if not pretraining)
+                        if not pretraining:
+                            # Generator forward pass (non-detached)
+                            y_df_hat_r, y_df_hat_g, fmap_f_r, fmap_f_g = mpd(x, y_g_hat)
+                            y_ds_hat_r, y_ds_hat_g, fmap_s_r, fmap_s_g = msd(x, y_g_hat)
+                            
+                            # Compute feature matching losses
+                            loss_fm_f = feature_loss(fmap_f_r, fmap_f_g)
+                            loss_fm_s = feature_loss(fmap_s_r, fmap_s_g)
+                            
+                            # Compute generator adversarial losses
+                            loss_gen_f, losses_gen_f = generator_loss(y_df_hat_g)
+                            loss_gen_s, losses_gen_s = generator_loss(y_ds_hat_g)
+                            
+                            # Weight the losses
+                            feature_matching_weight = training_config.get('feature_matching_weight', 2.0)
+                            gen_s_weight = training_config.get('gen_s_weight', 1.0)
+                            gen_f_weight = training_config.get('gen_f_weight', 1.0)
+                            
+                            loss_fm_f = loss_fm_f * feature_matching_weight
+                            loss_fm_s = loss_fm_s * feature_matching_weight
+                            loss_gen_f = loss_gen_f * gen_f_weight
+                            loss_gen_s = loss_gen_s * gen_s_weight
+                            
+                            # Total generator adversarial loss
+                            loss_gen_adv = loss_gen_s + loss_gen_f
+                            loss_feat_match = loss_fm_s + loss_fm_f
+                        else:
+                            # During pretraining, adversarial losses are zero
+                            loss_gen_adv = torch.tensor(0.0, device=device)
+                            loss_feat_match = torch.tensor(0.0, device=device)
             else:
                 # FP32 training
                 y_g_hat, latent, stft_components, reconstructed_components = model(x)
                 
-                # Compute losses
+                # Compute reconstruction losses
                 losses = compute_losses(
                     x, y_g_hat, stft_components, reconstructed_components,
                     training_config['loss'], silent_mask
@@ -417,24 +564,80 @@ def train(args):
                 
                 # Compute audio losses
                 audio_loss, audio_loss_dict = audio_loss_fn(x, y_g_hat)
+                
+                # Adversarial training steps
+                if use_adversarial:
+                    # Discriminator training (only if not pretraining)
+                    if not pretraining:
+                        # Compute discriminator outputs
+                        # MPD - Multi-Period Discriminator
+                        y_df_hat_r, y_df_hat_g, fmap_f_r, fmap_f_g = mpd(x, y_g_hat.detach())
+                        loss_disc_f, losses_disc_f_r, losses_disc_f_g = discriminator_loss(y_df_hat_r, y_df_hat_g)
+                        
+                        # MSD - Multi-Scale Discriminator
+                        y_ds_hat_r, y_ds_hat_g, fmap_s_r, fmap_s_g = msd(x, y_g_hat.detach())
+                        loss_disc_s, losses_disc_s_r, losses_disc_s_g = discriminator_loss(y_ds_hat_r, y_ds_hat_g)
+                        
+                        # Total discriminator loss
+                        loss_disc_all = loss_disc_s + loss_disc_f
+                    else:
+                        # During pretraining, discriminator loss is zero
+                        loss_disc_all = torch.tensor(0.0, device=device)
+                    
+                    # Generator adversarial losses (only computed if not pretraining)
+                    if not pretraining:
+                        # Generator forward pass (non-detached)
+                        y_df_hat_r, y_df_hat_g, fmap_f_r, fmap_f_g = mpd(x, y_g_hat)
+                        y_ds_hat_r, y_ds_hat_g, fmap_s_r, fmap_s_g = msd(x, y_g_hat)
+                        
+                        # Compute feature matching losses
+                        loss_fm_f = feature_loss(fmap_f_r, fmap_f_g)
+                        loss_fm_s = feature_loss(fmap_s_r, fmap_s_g)
+                        
+                        # Compute generator adversarial losses
+                        loss_gen_f, losses_gen_f = generator_loss(y_df_hat_g)
+                        loss_gen_s, losses_gen_s = generator_loss(y_ds_hat_g)
+                        
+                        # Weight the losses
+                        feature_matching_weight = training_config.get('feature_matching_weight', 2.0)
+                        gen_s_weight = training_config.get('gen_s_weight', 1.0)
+                        gen_f_weight = training_config.get('gen_f_weight', 1.0)
+                        
+                        loss_fm_f = loss_fm_f * feature_matching_weight
+                        loss_fm_s = loss_fm_s * feature_matching_weight
+                        loss_gen_f = loss_gen_f * gen_f_weight
+                        loss_gen_s = loss_gen_s * gen_s_weight
+                        
+                        # Total generator adversarial loss
+                        loss_gen_adv = loss_gen_s + loss_gen_f
+                        loss_feat_match = loss_fm_s + loss_fm_f
+                    else:
+                        # During pretraining, adversarial losses are zero
+                        loss_gen_adv = torch.tensor(0.0, device=device)
+                        loss_feat_match = torch.tensor(0.0, device=device)
             
             # Combine losses (use the original losses as the main loss for backward pass)
             # but also track audio losses for logging
             total_loss = losses['total'] + audio_loss
             
-            # Backward pass
-            optimizer.zero_grad()
+            # Add adversarial losses to generator if enabled
+            if use_adversarial:
+                disc_loss_weight = training_config.get('disc_loss_weight', 1.0)
+                total_loss = total_loss + loss_gen_adv * disc_loss_weight + loss_feat_match
+            
+            # Generator backward pass
+            optimizer_g.zero_grad()
             
             if use_fp16:
                 # FP16 with gradient scaling
                 scaler.scale(total_loss).backward()
                 # Log pre-clip gradient norm
                 if training_config.get('gradient_clip', 0.0) > 0.0:
-                    scaler.unscale_(optimizer)
+                    scaler.unscale_(optimizer_g)
                     grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), float('inf')).item()
                     writer.add_scalar('train/grad_norm_pre_clip', grad_norm, global_step)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), training_config['gradient_clip'])
-                scaler.step(optimizer)
+                scaler.step(optimizer_g)
                 scaler.update()
             else:
                 # BF16 or FP32 without gradient scaling
@@ -444,24 +647,84 @@ def train(args):
                     grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), float('inf')).item()
                     writer.add_scalar('train/grad_norm_pre_clip', grad_norm, global_step)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), training_config['gradient_clip'])
-                optimizer.step()
+                optimizer_g.step()
+            
+            # Discriminator backward pass (only if adversarial training is enabled and not pretraining)
+            if use_adversarial and not pretraining:
+                optimizer_d.zero_grad()
+                
+                if use_fp16:
+                    # FP16 with gradient scaling
+                    scaler.scale(loss_disc_all).backward()
+                    # Log pre-clip gradient norm for discriminator
+                    if training_config.get('gradient_clip', 0.0) > 0.0:
+                        scaler.unscale_(optimizer_d)
+                        d_grad_norm = torch.nn.utils.clip_grad_norm_(
+                            list(msd.parameters()) + list(mpd.parameters()), 
+                            float('inf')
+                        ).item()
+                        writer.add_scalar('train/disc_grad_norm_pre_clip', d_grad_norm, global_step)
+                        torch.nn.utils.clip_grad_norm_(
+                            list(msd.parameters()) + list(mpd.parameters()), 
+                            training_config['gradient_clip']
+                        )
+                    scaler.step(optimizer_d)
+                    scaler.update()
+                else:
+                    # BF16 or FP32 without gradient scaling
+                    loss_disc_all.backward()
+                    # Log pre-clip gradient norm for discriminator
+                    if training_config.get('gradient_clip', 0.0) > 0.0:
+                        d_grad_norm = torch.nn.utils.clip_grad_norm_(
+                            list(msd.parameters()) + list(mpd.parameters()), 
+                            float('inf')
+                        ).item()
+                        writer.add_scalar('train/disc_grad_norm_pre_clip', d_grad_norm, global_step)
+                        torch.nn.utils.clip_grad_norm_(
+                            list(msd.parameters()) + list(mpd.parameters()), 
+                            training_config['gradient_clip']
+                        )
+                    optimizer_d.step()
             
             # Accumulate losses for epoch average
             for key in epoch_losses:
-                epoch_losses[key] += losses[key].item()
+                if key in losses:
+                    epoch_losses[key] += losses[key].item()
+            
+            # Accumulate adversarial losses if enabled
+            if use_adversarial:
+                epoch_losses['gen_adv'] += loss_gen_adv.item()
+                epoch_losses['feat_match'] += loss_feat_match.item()
+                epoch_losses['disc_adv'] += loss_disc_all.item()
+                epoch_losses['gen_s'] += loss_gen_s.item() if not pretraining else 0.0
+                epoch_losses['gen_f'] += loss_gen_f.item() if not pretraining else 0.0
+                epoch_losses['disc_s'] += loss_disc_s.item() if not pretraining else 0.0
+                epoch_losses['disc_f'] += loss_disc_f.item() if not pretraining else 0.0
             
             # Update batch progress bar
-            batch_pbar.set_postfix({
+            postfix_dict = {
                 'Loss': f"{total_loss.item():.4f}",
                 'Recon': f"{losses['recon'].item():.4f}",
                 'Audio': f"{audio_loss.item():.4f}",
                 'Step': global_step
-            })
+            }
+            if use_adversarial and not pretraining:
+                postfix_dict['Gen'] = f"{loss_gen_adv.item():.4f}"
+                postfix_dict['Disc'] = f"{loss_disc_all.item():.4f}"
+            elif use_adversarial and pretraining:
+                postfix_dict['Pretrain'] = 'Y'
+                
+            batch_pbar.set_postfix(postfix_dict)
             
             # Logging
             if global_step % training_config['log_interval'] == 0:
                 # Update epoch progress bar description with current loss
-                epoch_pbar.set_description(f"Epoch {epoch+1} | Loss: {total_loss.item():.4f}")
+                desc = f"Epoch {epoch+1} | Loss: {total_loss.item():.4f}"
+                if use_adversarial and not pretraining:
+                    desc += f" | Gen: {loss_gen_adv.item():.4f} | Disc: {loss_disc_all.item():.4f}"
+                elif use_adversarial and pretraining:
+                    desc += " | Pretraining"
+                epoch_pbar.set_description(desc)
                 epoch_pbar.refresh()  # Force refresh to show updated description
                 
                 print(f"Step {global_step}: "
@@ -469,6 +732,12 @@ def train(args):
                       f"Recon={losses['recon'].item():.4f}, "
                       f"Audio={audio_loss.item():.4f}, "
                       f"Time={time.time() - batch_start:.2f}s")
+                if use_adversarial and not pretraining:
+                    print(f"  Adversarial - Gen: {loss_gen_adv.item():.4f}, "
+                          f"Feat: {loss_feat_match.item():.4f}, "
+                          f"Disc: {loss_disc_all.item():.4f}")
+                elif use_adversarial and pretraining:
+                    print(f"  Pretraining generator ({global_step}/{pretrain_steps})")
                 
                 # Log to TensorBoard
                 for key, value in losses.items():
@@ -481,12 +750,29 @@ def train(args):
                 # Log combined total loss
                 writer.add_scalar('train/combined_total_loss', total_loss.item(), global_step)
                 
-                # Log learning rate
-                writer.add_scalar('train/learning_rate', optimizer.param_groups[0]['lr'], global_step)
+                # Log adversarial losses if enabled
+                if use_adversarial:
+                    if not pretraining:
+                        writer.add_scalar('train/gen_adv_loss', loss_gen_adv.item(), global_step)
+                        writer.add_scalar('train/feat_match_loss', loss_feat_match.item(), global_step)
+                        writer.add_scalar('train/disc_adv_loss', loss_disc_all.item(), global_step)
+                        writer.add_scalar('train/gen_s_loss', loss_gen_s.item(), global_step)
+                        writer.add_scalar('train/gen_f_loss', loss_gen_f.item(), global_step)
+                        writer.add_scalar('train/disc_s_loss', loss_disc_s.item(), global_step)
+                        writer.add_scalar('train/disc_f_loss', loss_disc_f.item(), global_step)
+                    writer.add_scalar('train/pretraining', 1.0 if pretraining else 0.0, global_step)
+                
+                # Log learning rates
+                writer.add_scalar('train/generator_lr', optimizer_g.param_groups[0]['lr'], global_step)
+                if use_adversarial:
+                    writer.add_scalar('train/discriminator_lr', optimizer_d.param_groups[0]['lr'], global_step)
             
             # Validation
             if global_step % training_config['validation_interval'] == 0 and global_step > 0:
-                val_losses = validate(model, val_loader, device, writer, global_step, training_config, dataset_config, audio_loss_fn)
+                val_losses = validate(
+                    model, val_loader, device, writer, global_step, 
+                    training_config, dataset_config, audio_loss_fn
+                )
                 print(f"Validation - Total: {val_losses['total']:.4f}, "
                       f"Recon: {val_losses['recon']:.4f}")
                 
@@ -495,25 +781,41 @@ def train(args):
                     best_val_loss = val_losses['total']
                     if training_config.get('save_best_only', True):
                         checkpoint_path = os.path.join(checkpoint_dir, f"ae_best")
-                        save_checkpoint(checkpoint_path, {
+                        checkpoint_dict = {
                             'model': model.state_dict(),
-                            'optimizer': optimizer.state_dict(),
+                            'optimizer_g': optimizer_g.state_dict(),
                             'step': global_step,
                             'epoch': epoch,
-                            'best_val_loss': best_val_loss
-                        })
+                            'best_val_loss': best_val_loss,
+                            'has_reset_optimizer': has_reset_optimizer
+                        }
+                        if use_adversarial:
+                            checkpoint_dict.update({
+                                'mpd': mpd.state_dict(),
+                                'msd': msd.state_dict(),
+                                'optimizer_d': optimizer_d.state_dict()
+                            })
+                        save_checkpoint(checkpoint_path, checkpoint_dict)
                         print(f"Saved new best model with validation loss: {best_val_loss:.4f}")
             
             # Regular checkpointing
             if global_step % training_config['checkpoint_interval'] == 0 and global_step > 0:
                 checkpoint_path = os.path.join(checkpoint_dir, f"ae_{global_step:08d}")
-                save_checkpoint(checkpoint_path, {
+                checkpoint_dict = {
                     'model': model.state_dict(),
-                    'optimizer': optimizer.state_dict(),
+                    'optimizer_g': optimizer_g.state_dict(),
                     'step': global_step,
                     'epoch': epoch,
-                    'best_val_loss': best_val_loss
-                })
+                    'best_val_loss': best_val_loss,
+                    'has_reset_optimizer': has_reset_optimizer
+                }
+                if use_adversarial:
+                    checkpoint_dict.update({
+                        'mpd': mpd.state_dict(),
+                        'msd': msd.state_dict(),
+                        'optimizer_d': optimizer_d.state_dict()
+                    })
+                save_checkpoint(checkpoint_path, checkpoint_dict)
                 print(f"Saved checkpoint at step {global_step}")
             
             global_step += 1
@@ -522,7 +824,9 @@ def train(args):
         batch_pbar.close()
         
         # End of epoch
-        scheduler.step()
+        scheduler_g.step()
+        if use_adversarial and scheduler_d:
+            scheduler_d.step()
         
         # Average epoch losses
         for key in epoch_losses:
@@ -547,13 +851,21 @@ def train(args):
     
     # Save final model
     final_checkpoint_path = os.path.join(checkpoint_dir, "ae_final")
-    save_checkpoint(final_checkpoint_path, {
+    checkpoint_dict = {
         'model': model.state_dict(),
-        'optimizer': optimizer.state_dict(),
+        'optimizer_g': optimizer_g.state_dict(),
         'step': global_step,
         'epoch': training_config['num_epochs'],
-        'best_val_loss': best_val_loss
-    })
+        'best_val_loss': best_val_loss,
+        'has_reset_optimizer': has_reset_optimizer
+    }
+    if use_adversarial:
+        checkpoint_dict.update({
+            'mpd': mpd.state_dict() if mpd else None,
+            'msd': msd.state_dict() if msd else None,
+            'optimizer_d': optimizer_d.state_dict() if optimizer_d else None
+        })
+    save_checkpoint(final_checkpoint_path, checkpoint_dict)
     print("Training completed!")
     print(f"Final model saved to: {final_checkpoint_path}")
 

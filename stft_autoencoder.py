@@ -90,7 +90,7 @@ class STFTAutoencoder(nn.Module):
         
         # Automatically set input and output channels to 3 * n_bins
         input_output_channels = 3 * self.n_bins  # 3 components * n_bins channels
-        full_channels = [input_output_channels] + channels + [input_output_channels]
+        full_channels = channels
         
         # Validate that strides, kernel_sizes, and dilations match the number of intermediate layers
         n_intermediate_layers = len(channels)
@@ -102,9 +102,9 @@ class STFTAutoencoder(nn.Module):
         # Autoencoder1D expects len(strides) = len(full_channels) - 1 = len(channels) + 1
         # But we only have len(channels) strides from the user
         # The last stride should be 1 (no downsampling for the final layer to output)
-        full_strides = list(strides) + [1]
-        full_kernel_sizes = list(kernel_sizes) + [1]
-        full_dilations = list(dilations) + [1]
+        full_strides =  strides
+        full_kernel_sizes = kernel_sizes
+        full_dilations = dilations
         
         # Autoencoder for processing STFT data
         # We'll reshape the frequency and channel dimensions into a single channel dimension

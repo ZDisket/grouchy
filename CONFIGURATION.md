@@ -85,5 +85,7 @@ To customize the configuration for your specific use case:
 ### Training
 - `batch_size`: Number of samples per batch
 - `learning_rate`: Optimizer learning rate
+- `lr_warmup_steps`: Linear learning rate warmup over N steps (0 to disable)
 - `num_epochs`: Number of training epochs
 - `fp16_run`: Use mixed precision training
+- `discriminator_lr_multiplier`: Multiplier for discriminator learning rate (disc_lr = gen_lr * multiplier)

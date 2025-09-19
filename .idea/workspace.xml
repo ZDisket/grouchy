@@ -5,32 +5,15 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="2965bfef-c2e5-4910-94a4-0641a0915ddb" name="Changes" comment="">
-      <change afterPath="$PROJECT_DIR$/.idea/grouchy.iml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/inspectionProfiles/Project_Default.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/inspectionProfiles/profiles_settings.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/modules.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/vcs.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/AUDIODATASET.md" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/CONFIGURATION.md" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/STFT_AUTOENCODER.md" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/TRAIN_STFT_AE.md" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/audiodataset.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/config_stft_ae_16khz.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/env.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/models_ae.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/requirements.txt" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/stft.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/stft_autoencoder.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/test_audiodataset.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/test_new_train_script.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/test_outputs/original.wav" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/test_outputs/reconstructed.wav" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/test_outputs/reconstructed_separate.wav" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/test_stft_autoencoder.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/train_stft_ae.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/utils.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/.gitignore" beforeDir="false" afterPath="$PROJECT_DIR$/.gitignore" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/CONFIGURATION.md" beforeDir="false" afterPath="$PROJECT_DIR$/CONFIGURATION.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/audio_loss.py" beforeDir="false" afterPath="$PROJECT_DIR$/audio_loss.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/config_stft_ae_20m.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/config_stft_ae_20m.yaml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/config_stft_ae_20m_large_kernels.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/config_stft_ae_20m_large_kernels.yaml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/models_ae.py" beforeDir="false" afterPath="$PROJECT_DIR$/models_ae.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/stft_autoencoder.py" beforeDir="false" afterPath="$PROJECT_DIR$/stft_autoencoder.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/train_stft_ae.py" beforeDir="false" afterPath="$PROJECT_DIR$/train_stft_ae.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -40,22 +23,22 @@
   <component name="Git.Settings">
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
   </component>
-  <component name="ProjectColorInfo"><![CDATA[{
-  "associatedIndex": 8
-}]]></component>
+  <component name="ProjectColorInfo">{
+  &quot;associatedIndex&quot;: 8
+}</component>
   <component name="ProjectId" id="32RHjMyiRRLd0byxyHter2yGV5N" />
   <component name="ProjectLevelVcsManager" settingsEditedManually="true" />
   <component name="ProjectViewState">
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
   </component>
-  <component name="PropertiesComponent"><![CDATA[{
-  "keyToString": {
-    "RunOnceActivity.ShowReadmeOnStart": "true",
-    "RunOnceActivity.git.unshallow": "true",
-    "git-widget-placeholder": "master"
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;master&quot;
   }
-}]]></component>
+}</component>
   <component name="SharedIndexes">
     <attachedChunks>
       <set>
@@ -73,5 +56,15 @@
       <updated>1757376599144</updated>
     </task>
     <servers />
+  </component>
+  <component name="XDebuggerManager">
+    <breakpoint-manager>
+      <breakpoints>
+        <line-breakpoint enabled="true" suspend="THREAD" type="python-line">
+          <url>file://$PROJECT_DIR$/models_ae.py</url>
+          <option name="timeStamp" value="1" />
+        </line-breakpoint>
+      </breakpoints>
+    </breakpoint-manager>
   </component>
 </project>

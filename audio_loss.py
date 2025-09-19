@@ -406,8 +406,11 @@ def mr_stft_loss(y_true, y_pred, h, device):
         for n_fft, hop, win in zip(n_ffts, hop_sizes, win_sizes):
             total = total + stft_loss(y_true, y_pred, n_fft, hop, win, device, use_charbonnier, charbonnier_eps)
 
+
         total /= len(n_ffts)
 
+    # prevent training from eating shit early on, as the raw loss value can be like 5-10k+ in the first few thousand steps.
+    total = torch.clamp(total, max=100.0)
     return total
 
 

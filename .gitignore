@@ -12,3 +12,6 @@
 /test_blacklist_cache
 /test_outputs
 /.idea
+/.idea
+.idea/workspace.xml
+/istftnet

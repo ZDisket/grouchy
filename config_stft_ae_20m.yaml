@@ -45,6 +45,16 @@ training:
   bf16_run: false # Use BF16 training (mutually exclusive with fp16_run)
   gradient_clip: 4.0  # Gradient clipping value (0.0 to disable)
   
+  # Adversarial training parameters
+  use_adversarial: false      # Enable adversarial training
+  pretrain_steps: 10000       # Number of steps to pretrain generator before adversarial training
+  pretrain_reset: false       # Reset generator optimizer when switching to adversarial training
+  use_se_blocks: false        # Enable Squeeze-and-Excitation blocks in discriminators
+  feature_matching_weight: 2.0 # Weight for feature matching loss
+  gen_s_weight: 1.0           # Weight for multi-scale generator loss
+  gen_f_weight: 1.0           # Weight for multi-period generator loss
+  disc_loss_weight: 1.0       # Weight for discriminator loss
+  
   # Loss configuration
   loss:
     # Add different loss functions as needed
