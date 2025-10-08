@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torchaudio
+from pesto import load_model as load_pesto_model
 
 
 def cosine_feat_loss(f_act, r_act, w):
@@ -423,6 +424,12 @@ class AudioLoss(nn.Module):
         # Initialize pitch loss if enabled
         self.pitch_loss_fn = None
         if h.get('use_pitch_loss', False):
+            if pesto_model is None:
+                pesto_model = load_pesto_model(
+                    h.get("pitch_loss_model", "mir-1k_g7"),
+                    step_size=h.get("pitch_loss_step_size", 20.0)
+                ).to(device)
+
             self.pitch_loss_fn = PitchLoss(
                 pesto_model,
                 h.get('sampling_rate', 16000),
@@ -559,7 +566,10 @@ class AudioLoss(nn.Module):
 
         # Compute pitch loss if enabled
         if self.pitch_loss_fn is not None:
-            pitch_losses = self.pitch_loss_fn(y_g_hat, y)
+            with torch.cuda.amp.autocast(enabled=False):
+                # PESTO uses CQT which doesn't like Bfloat16
+                pitch_losses = self.pitch_loss_fn(y_g_hat.float(), y.float())
+
             loss_pitch = pitch_losses["total"] * self.pitch_loss_weight
             loss_dict['pitch_loss'] = loss_pitch.item()
             loss_dict['pitch_f0_loss'] = pitch_losses["f0_loss"].item()

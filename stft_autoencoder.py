@@ -51,7 +51,8 @@ class STFTAutoencoder(nn.Module):
         bias=True,
         padding_mode="zeros",
         post_add_activation=True,
-        decoder_output_paddings=None
+        decoder_output_paddings=None,
+        use_quantizer=True,
     ):
         """
         Initialize the STFT Autoencoder.
@@ -121,7 +122,8 @@ class STFTAutoencoder(nn.Module):
             bias=bias,
             padding_mode=padding_mode,
             post_add_activation=post_add_activation,
-            decoder_output_paddings=decoder_output_paddings
+            decoder_output_paddings=decoder_output_paddings,
+            use_quantizer=use_quantizer,
         )
         
         # Store the original input channels for reshaping

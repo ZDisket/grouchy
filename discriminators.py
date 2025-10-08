@@ -69,14 +69,11 @@ class DiscriminatorP(torch.nn.Module):
         ]
         self.convs = nn.ModuleList(conv_layers)
         
-        # Create SE blocks if enabled (after layers 2 and 4)
+        # Create single SE block if enabled (at the end)
         if self.use_se_blocks:
-            self.se_blocks = nn.ModuleList([
-                SEBlock2D(128),  # After conv layer 2
-                SEBlock2D(1024)  # After conv layer 4
-            ])
+            self.se_block = SEBlock2D(1024)  # After the last conv layer
         else:
-            self.se_blocks = nn.ModuleList()
+            self.se_block = None
         
         self.conv_post = norm_f(Conv2d(1024, 1, (3, 1), 1, padding=(1, 0)))
 
@@ -91,18 +88,15 @@ class DiscriminatorP(torch.nn.Module):
             t = t + n_pad
         x = x.view(b, c, t // self.period, self.period)
 
-        # Apply convolutions with optional SE blocks
-        se_idx = 0
-        for i, l in enumerate(self.convs):
+        # Apply convolutions
+        for l in self.convs:
             x = l(x)
             x = F.leaky_relu(x, LRELU_SLOPE)
-            
-            # Apply SE block after layers 2 and 4 (indices 1 and 3)
-            if self.use_se_blocks and i in [1, 3] and se_idx < len(self.se_blocks):
-                x = self.se_blocks[se_idx](x)
-                se_idx += 1
-                
             fmap.append(x)
+        
+        # Apply SE block at the end if enabled
+        if self.use_se_blocks and self.se_block is not None:
+            x = self.se_block(x)
             
         x = self.conv_post(x)
         fmap.append(x)
@@ -116,9 +110,9 @@ class MultiPeriodDiscriminator(torch.nn.Module):
         super(MultiPeriodDiscriminator, self).__init__()
         self.discriminators = nn.ModuleList([
             DiscriminatorP(5, use_se_blocks=use_se_blocks),
-            DiscriminatorP(7, use_se_blocks=use_se_blocks),
+            DiscriminatorP(7, use_se_blocks=False),
             DiscriminatorP(11, use_se_blocks=use_se_blocks),
-            DiscriminatorP(17, use_se_blocks=use_se_blocks),
+            DiscriminatorP(17, use_se_blocks=False),
             DiscriminatorP(23, use_se_blocks=use_se_blocks),
         ])
 
@@ -157,33 +151,27 @@ class DiscriminatorS(torch.nn.Module):
         ]
         self.convs = nn.ModuleList(conv_layers)
         
-        # Create SE blocks if enabled (after layers 2, 4, and 6)
+        # Create single SE block if enabled (at the end)
         if self.use_se_blocks:
-            self.se_blocks = nn.ModuleList([
-                SEBlock1D(128),   # After conv layer 2
-                SEBlock1D(512),   # After conv layer 4
-                SEBlock1D(1024)   # After conv layer 6
-            ])
+            self.se_block = SEBlock1D(1024)   # After the last conv layer
         else:
-            self.se_blocks = nn.ModuleList()
+            self.se_block = None
         
         self.conv_post = norm_f(Conv1d(1024, 1, 3, 1, padding=1))
 
     def forward(self, x):
         fmap = []
         
-        # Apply convolutions with optional SE blocks
-        se_idx = 0
-        for i, l in enumerate(self.convs):
+        # Apply convolutions
+        for l in self.convs:
             x = l(x)
             x = F.leaky_relu(x, LRELU_SLOPE)
-            
-            # Apply SE block after layers 2, 4, and 6 (indices 1, 3, and 5)
-            if self.use_se_blocks and i in [1, 3, 5] and se_idx < len(self.se_blocks):
-                x = self.se_blocks[se_idx](x)
-                se_idx += 1
-                
             fmap.append(x)
+        
+        # Apply SE block at the end if enabled
+        if self.use_se_blocks and self.se_block is not None:
+            x = self.se_block(x)
+        
         x = self.conv_post(x)
         fmap.append(x)
         x = torch.flatten(x, 1, -1)
@@ -195,9 +183,9 @@ class MultiScaleDiscriminator(torch.nn.Module):
     def __init__(self, use_se_blocks=False):
         super(MultiScaleDiscriminator, self).__init__()
         self.discriminators = nn.ModuleList([
-            DiscriminatorS(use_spectral_norm=True, use_se_blocks=use_se_blocks),
+            DiscriminatorS(use_spectral_norm=True, use_se_blocks=False),
             DiscriminatorS(use_se_blocks=use_se_blocks),
-            DiscriminatorS(use_se_blocks=use_se_blocks),
+            DiscriminatorS(use_se_blocks=False),
         ])
         self.meanpools = nn.ModuleList([
             AvgPool1d(4, 2, padding=2),

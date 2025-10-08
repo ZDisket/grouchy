@@ -5,12 +5,11 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="2965bfef-c2e5-4910-94a4-0641a0915ddb" name="Changes" comment="">
-      <change beforePath="$PROJECT_DIR$/.gitignore" beforeDir="false" afterPath="$PROJECT_DIR$/.gitignore" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/config_transaudio_stft_44khz.yaml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/CONFIGURATION.md" beforeDir="false" afterPath="$PROJECT_DIR$/CONFIGURATION.md" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/audio_loss.py" beforeDir="false" afterPath="$PROJECT_DIR$/audio_loss.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/config_stft_ae_20m.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/config_stft_ae_20m.yaml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/config_stft_ae_20m_large_kernels.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/config_stft_ae_20m_large_kernels.yaml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/audiodataset.py" beforeDir="false" afterPath="$PROJECT_DIR$/audiodataset.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/discriminators.py" beforeDir="false" afterPath="$PROJECT_DIR$/discriminators.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/models_ae.py" beforeDir="false" afterPath="$PROJECT_DIR$/models_ae.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/stft_autoencoder.py" beforeDir="false" afterPath="$PROJECT_DIR$/stft_autoencoder.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/train_stft_ae.py" beforeDir="false" afterPath="$PROJECT_DIR$/train_stft_ae.py" afterDir="false" />
@@ -32,13 +31,19 @@
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
   </component>
-  <component name="PropertiesComponent">{
-  &quot;keyToString&quot;: {
-    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
-    &quot;git-widget-placeholder&quot;: &quot;master&quot;
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "git-widget-placeholder": "master",
+    "last_opened_file_path": "F:/GitHubZD-Proj/grouchy"
   }
-}</component>
+}]]></component>
+  <component name="RecentsManager">
+    <key name="CopyFile.RECENT_KEYS">
+      <recent name="F:\GitHubZD-Proj\grouchy" />
+    </key>
+  </component>
   <component name="SharedIndexes">
     <attachedChunks>
       <set>
@@ -63,6 +68,15 @@
         <line-breakpoint enabled="true" suspend="THREAD" type="python-line">
           <url>file://$PROJECT_DIR$/models_ae.py</url>
           <option name="timeStamp" value="1" />
+        </line-breakpoint>
+        <line-breakpoint enabled="true" suspend="THREAD" type="python-line">
+          <url>file://$PROJECT_DIR$/audio_loss.py</url>
+          <option name="timeStamp" value="2" />
+        </line-breakpoint>
+        <line-breakpoint enabled="true" suspend="THREAD" type="python-line">
+          <url>file://$PROJECT_DIR$/inference.py</url>
+          <line>9</line>
+          <option name="timeStamp" value="3" />
         </line-breakpoint>
       </breakpoints>
     </breakpoint-manager>

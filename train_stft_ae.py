@@ -17,17 +17,169 @@ import argparse
 import json
 import yaml
 import torch
-torch.backends.cudnn.benchmark = False
-
+torch.backends.cudnn.benchmark = True
+import math
 import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 from torch.utils.data import DataLoader
 from stft_autoencoder import STFTAutoencoder
-from audiodataset import AudioDataset, collate_fn
+from audiodataset import AudioDataset, FullAudioDataset, collate_fn
 from utils import plot_spectrogram, scan_checkpoint, load_checkpoint, save_checkpoint
 from torch.cuda.amp import autocast, GradScaler
 from tqdm import tqdm
 from audio_loss import AudioLoss
+
+
+def process_audio_in_chunks(model, full_waveform, chunk_size, batch_size=8, hop_size=None,
+                            window_type='hann', device=None, autocast=False, pad_end=True):
+    """
+    Process a mono audio tensor of shape (1, 1, L) with chunked inference and overlap-add.
+
+    Args:
+        model: callable; returns (recon, latent, _, _) when given (B, 1, T) float tensor in [-1, 1] or similar
+        full_waveform: float tensor shaped (1, 1, L), mono only
+        chunk_size: int, number of samples per chunk
+        batch_size: int, max batch size for inference
+        hop_size: int or None; if None, defaults to chunk_size // 2
+        window_type: 'hann', 'hamming', or None; window applied to chunks before OLA
+        device: torch.device or str; if None, infer from model params or tensor
+        autocast: bool; if True, use autocast during forward
+        pad_end: bool; if True, zero-pad tail so the last chunk is full length
+
+    Returns:
+        reconstructed_full: tensor (1, 1, L_out) ≈ original length L (trimmed if padded)
+        all_latents: list of latent tensors (concatenated per batch)
+    """
+    assert full_waveform.dim() == 3 and full_waveform.size(0) == 1 and full_waveform.size(1) == 1, \
+        "full_waveform must be shape (1, 1, L)"
+    L = full_waveform.size(-1)
+    if hop_size is None:
+        hop_size = chunk_size // 2
+    hop_size = int(hop_size)
+    assert chunk_size > 0 and hop_size > 0 and hop_size <= chunk_size
+
+    if device is None:
+        try:
+            device = next(model.parameters()).device
+        except StopIteration:
+            device = full_waveform.device
+    full_waveform = full_waveform.to(device)
+
+    # Build analysis/synthesis window
+    if window_type is None:
+        win = torch.ones(chunk_size, device=device)
+    elif window_type.lower() == 'hann':
+        win = torch.hann_window(chunk_size, periodic=True, device=device)
+    elif window_type.lower() == 'hamming':
+        win = torch.hamming_window(chunk_size, periodic=True, device=device)
+    else:
+        raise ValueError("window_type must be 'hann', 'hamming', or None")
+    win = win.view(1, 1, -1)
+
+    # Compute frame indices
+    if pad_end:
+        n_frames = 1 + max(0, math.ceil((L - chunk_size) / hop_size))
+        total_len = (n_frames - 1) * hop_size + chunk_size
+        pad_needed = max(0, total_len - L)
+        if pad_needed > 0:
+            full_waveform = F.pad(full_waveform, (0, pad_needed))
+        L_proc = full_waveform.size(-1)
+    else:
+        if L < chunk_size:
+            # Force one frame with padding to chunk_size
+            pad_needed = chunk_size - L
+            full_waveform = F.pad(full_waveform, (0, pad_needed))
+            L_proc = chunk_size
+            n_frames = 1
+        else:
+            n_frames = 1 + (L - chunk_size) // hop_size
+            L_proc = (n_frames - 1) * hop_size + chunk_size  # last covered sample
+
+    # Prepare output buffers
+    out_len = L_proc
+    acc = torch.zeros(1, 1, out_len, device=device)
+    weight = torch.zeros(1, 1, out_len, device=device)
+
+    # Batch through frames
+    starts = [i * hop_size for i in range(n_frames)]
+    all_latents = []
+
+    model_was_training = False
+    model.eval()
+
+    with torch.no_grad():
+        i = 0
+        while i < n_frames:
+            j = min(i + batch_size, n_frames)
+            batch_starts = starts[i:j]
+
+            # Build the batch of input chunks
+            batch_chunks = []
+            for s in batch_starts:
+                chunk = full_waveform[:, :, s:s + chunk_size]
+                if chunk.size(-1) < chunk_size:
+                    # tail safety (shouldn’t happen with pad_end=True, but keep robust)
+                    chunk = F.pad(chunk, (0, chunk_size - chunk.size(-1)))
+                batch_chunks.append(chunk)
+            batch_in = torch.cat(batch_chunks, dim=0)  # (B, 1, chunk_size)
+
+            # Optional input windowing to smooth boundaries (analysis window)
+            batch_in_win = batch_in * win
+
+            # Inference
+            if autocast:
+                from torch.cuda.amp import autocast as amp_autocast
+                with amp_autocast():
+                    recon, latent, _, _ = model(batch_in_win)
+            else:
+                recon, latent, _, _ = model(batch_in_win)
+
+            # Ensure recon length matches chunk_size
+            if recon.size(-1) != chunk_size:
+                if recon.size(-1) > chunk_size:
+                    recon = recon[..., :chunk_size]
+                else:
+                    recon = F.pad(recon, (0, chunk_size - recon.size(-1)))
+
+            # Synthesis window
+            recon = recon * win
+
+            # Overlap-add into accumulator
+            for b, s in enumerate(batch_starts):
+                acc[:, :, s:s + chunk_size] += recon[b:b+1]
+                weight[:, :, s:s + chunk_size] += win
+
+            # Collect latents (keep as-is; concat later)
+            if isinstance(latent, torch.Tensor):
+                all_latents.append(latent.detach().cpu())
+            else:
+                # If latent is tuple/list, store as-is on CPU
+                try:
+                    all_latents.append(torch.tensor(0))  # placeholder if unknown type
+                except:
+                    all_latents.append(None)
+
+            i = j
+
+    # Window compensation to avoid gain changes
+    eps = 1e-8
+    reconstructed = acc / torch.clamp(weight, min=eps)
+
+    # Trim any padding to original L if pad_end=True
+    if pad_end and reconstructed.size(-1) > L:
+        reconstructed = reconstructed[..., :L]
+
+    if model_was_training:
+        model.train()
+
+    # Latent concatenation best-effort
+    try:
+        latents = torch.cat([x for x in all_latents if isinstance(x, torch.Tensor)], dim=0)
+    except:
+        latents = None
+
+    return reconstructed, latents
+
 
 # Import discriminator components
 from discriminators import (
@@ -96,11 +248,10 @@ def create_datasets(config, args):
         min_samples=dataset_config.get('min_samples', 12000)
     )
     
-    # Validation dataset
-    val_dataset = AudioDataset(
+    # Validation dataset - use FullAudioDataset for full files without chunking
+    val_dataset = FullAudioDataset(
         audio_dir=args.val_audio_dir,
         sample_rate=dataset_config['sample_rate'],
-        chunk_size=dataset_config['chunk_size'],
         cache_dir=dataset_config.get('cache_dir', os.path.join(args.val_audio_dir, '.cache')),
         mono=dataset_config.get('mono', True),
         normalize=dataset_config.get('normalize', True),
@@ -211,6 +362,11 @@ def validate(model, val_loader, device, writer, step, training_config, dataset_c
     use_fp16 = training_config.get('fp16_run', False) and not use_bf16
     use_mixed_precision = use_bf16 or use_fp16
     
+    # Get the training chunk size for efficiency with non-logged samples
+    chunk_size = dataset_config['chunk_size']
+    num_log = 20
+    max_eval = num_log
+
     with torch.no_grad():
         # Create progress bar for validation
         val_pbar = tqdm(enumerate(val_loader), 
@@ -222,29 +378,71 @@ def validate(model, val_loader, device, writer, step, training_config, dataset_c
 
             x = batch['audio'].to(device, non_blocking=True)
             
-            # Detect silent samples
-            silent_mask = is_silent_batch(x)
+            # Detect silent samples at the chunked size for loss calculation
+            if x.shape[-1] > chunk_size:
+                # Take the first chunk_size samples if audio is too long
+                x_for_silence_check = x[:, :chunk_size]
+            elif x.shape[-1] < chunk_size:
+                # Pad with zeros if audio is too short
+                padding = chunk_size - x.shape[-1]
+                x_for_silence_check = torch.nn.functional.pad(x, (0, padding))
+            else:
+                # Already the right size
+                x_for_silence_check = x
             
-            # Forward pass based on precision settings
+            # Check if sample is silent
+            silent_mask = is_silent_batch(x_for_silence_check)
+            if silent_mask.any():
+                continue  # Skip this sample if it's silent
+            
+            # For the first 10 samples, just process them for logging purposes (no loss calculation)
+            if i < num_log:
+
+                # Process the full audio for logging samples (for meaningful comparison)
+                x_processed = x
+                
+                # Forward pass based on precision settings for full audio (for logging only)
+
+                y_g_hat, latent = process_audio_in_chunks(model, x_processed, chunk_size, 16, device=device)
+                
+                # For logging, we use the full audio
+                writer.add_audio(f'val_gt/sample_{i}', x[0, 0], step, dataset_config['sample_rate'])
+                writer.add_audio(f'val_recon/sample_{i}', y_g_hat[0, 0], step, dataset_config['sample_rate'])
+
+            
+            # For all samples (including logged ones), process in chunked format for loss calculation
+            # This ensures we get consistent loss metrics even for the samples we log
+            if x.shape[-1] > chunk_size:
+                # Take the first chunk_size samples if audio is too long
+                x_for_loss = x[:, :chunk_size]
+            elif x.shape[-1] < chunk_size:
+                # Pad with zeros if audio is too short
+                padding = chunk_size - x.shape[-1]
+                x_for_loss = torch.nn.functional.pad(x, (0, padding))
+            else:
+                # Already the right size
+                x_for_loss = x
+            
+            # Forward pass for loss calculation using chunked audio
             if use_mixed_precision:
                 with autocast(enabled=True, dtype=torch.bfloat16 if use_bf16 else None):
-                    y_g_hat, latent, stft_components, reconstructed_components = model(x)
+                    y_g_hat_for_loss, latent, stft_components, reconstructed_components = model(x_for_loss)
                     losses = compute_losses(
-                        x, y_g_hat, stft_components, reconstructed_components, 
-                        training_config['loss'], silent_mask
+                        x_for_loss, y_g_hat_for_loss, stft_components, reconstructed_components, 
+                        training_config['loss'], is_silent_batch(x_for_loss)
                     )
                     if audio_loss_fn is not None:
-                        audio_loss, audio_loss_dict = audio_loss_fn(x, y_g_hat)
+                        audio_loss, audio_loss_dict = audio_loss_fn(x_for_loss, y_g_hat_for_loss)
             else:
-                y_g_hat, latent, stft_components, reconstructed_components = model(x)
+                y_g_hat_for_loss, latent, stft_components, reconstructed_components = model(x_for_loss)
                 losses = compute_losses(
-                    x, y_g_hat, stft_components, reconstructed_components, 
-                    training_config['loss'], silent_mask
+                    x_for_loss, y_g_hat_for_loss, stft_components, reconstructed_components, 
+                    training_config['loss'], is_silent_batch(x_for_loss)
                 )
                 if audio_loss_fn is not None:
-                    audio_loss, audio_loss_dict = audio_loss_fn(x, y_g_hat)
-            
-            # Accumulate losses
+                    audio_loss, audio_loss_dict = audio_loss_fn(x_for_loss, y_g_hat_for_loss)
+
+            # Accumulate losses (from chunked processing)
             for key in val_losses:
                 val_losses[key] += losses[key].item()
             
@@ -254,13 +452,8 @@ def validate(model, val_loader, device, writer, step, training_config, dataset_c
                     if key not in val_audio_losses:
                         val_audio_losses[key] = 0.0
                     val_audio_losses[key] += value
-            
-            # Log sample audios (first few samples)
-            if i < 10:
-                writer.add_audio(f'val_gt/sample_{i}', x[0, 0], step, dataset_config['sample_rate'])
-                writer.add_audio(f'val_recon/sample_{i}', y_g_hat[0, 0], step, dataset_config['sample_rate'])
 
-            if i > 750:
+            if i > max_eval:
                 break
         # Close validation progress bar
         val_pbar.close()
@@ -392,12 +585,12 @@ def train(args):
     
     val_loader = DataLoader(
         val_dataset,
-        batch_size=training_config.get('validation', {}).get('batch_size', 1),
+        batch_size=1,  # Always use batch_size=1 for FullAudioDataset as specified
         shuffle=False,
         num_workers=1,
         pin_memory=True,
-        drop_last=True,
-        collate_fn=collate_fn
+        drop_last=False,  # Don't drop last since we want all files for validation
+        collate_fn=None  # No collate function needed as batch_size=1 and no chunking
     )
     
     print(f"Training samples: {len(train_dataset)}")
@@ -775,7 +968,7 @@ def train(args):
                 )
                 print(f"Validation - Total: {val_losses['total']:.4f}, "
                       f"Recon: {val_losses['recon']:.4f}")
-                
+
                 # Save best model
                 if val_losses['total'] < best_val_loss:
                     best_val_loss = val_losses['total']

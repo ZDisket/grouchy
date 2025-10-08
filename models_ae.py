@@ -395,7 +395,8 @@ class Autoencoder1D(nn.Module):
             bias=True,
             padding_mode="zeros",
             post_add_activation=True,
-            decoder_output_paddings=None
+            decoder_output_paddings=None,
+            use_quantizer=True, # If False, we do not quantize. This is for audio2audio
     ):
         super().__init__()
 
@@ -479,48 +480,42 @@ class Autoencoder1D(nn.Module):
             )
         self.decoder = nn.ModuleList(dec_blocks)
         self.quant_levels = [8, 5, 5, 5]
+        #self.quant_levels = [8, 8, 8, 5]
         self.n_quant_levels = len(self.quant_levels)
         self.n_codebooks = 4
         self.groups = self.n_codebooks
         self.use_pre_mixer = False
-
+        self.use_quantizer = use_quantizer
         Cfinal = channels[-1]
-        assert Cfinal % self.groups == 0, "Final channel dim must be divisible by number of groups."
-        self.group_dim = Cfinal // self.groups
 
-        if self.use_pre_mixer:
-            self.pre_q_mixer = nn.Conv1d(Cfinal, Cfinal, kernel_size=3, bias=True, padding=1)
-            self.pre_q_mixer = apply_weight_norm(self.pre_q_mixer)
-            self.pre_q_snake = Snake1d(Cfinal)
+        if self.use_quantizer:
+            assert Cfinal % self.groups == 0, "Final channel dim must be divisible by number of groups."
+            self.group_dim = Cfinal // self.groups
 
-            self.post_q_mixer = nn.Conv1d(Cfinal, Cfinal, kernel_size=3, bias=True, padding=1)
-            self.post_q_mixer = apply_weight_norm(self.post_q_mixer)
-            self.post_q_snake = Snake1d(Cfinal)
+            if self.use_pre_mixer:
+                self.pre_q_mixer = nn.Conv1d(Cfinal, Cfinal, kernel_size=3, bias=True, padding=1)
+                self.pre_q_mixer = apply_weight_norm(self.pre_q_mixer)
+                self.pre_q_snake = Snake1d(Cfinal)
 
-        # Per-group projections and FSQs
-        self.q_in_projs = nn.ModuleList([
-            nn.Sequential(Transpose1D(), nn.Linear(self.group_dim, self.n_quant_levels, bias=True))
-            for _ in range(self.groups)
-        ])
-        self.quantizers = nn.ModuleList([
-            FSQ(levels=self.quant_levels)
-            for _ in range(self.groups)
-        ])
-        # Project back to original per-group channel size, then transpose to [B, Cg, L]
-        self.q_out_projs = nn.ModuleList([
-            nn.Sequential(nn.Linear(self.n_quant_levels, self.group_dim, bias=True), Transpose1D())
-            for _ in range(self.groups)
-        ])
+                self.post_q_mixer = nn.Conv1d(Cfinal, Cfinal, kernel_size=3, bias=True, padding=1)
+                self.post_q_mixer = apply_weight_norm(self.post_q_mixer)
+                self.post_q_snake = Snake1d(Cfinal)
 
-        # nn.Linear is faster than Conv1d with kernel_size = 1
-       # self.q_in_proj = nn.Sequential(Transpose1D(),
-          #                             nn.Linear(channels[-1], self.n_quant_levels, bias=True))
 
-        #self.quantizer = FSQ(levels=self.quant_levels)
-
-        #self.q_out_proj = nn.Sequential(nn.Linear(self.n_quant_levels, rev_channels[0], bias=True),
-         #                               Transpose1D())
-
+            # Per-group projections and FSQs
+            self.q_in_projs = nn.ModuleList([
+                nn.Linear(self.group_dim, self.n_quant_levels, bias=True)
+                for _ in range(self.groups)
+            ])
+            self.quantizers = nn.ModuleList([
+                FSQ(levels=self.quant_levels)
+                for _ in range(self.groups)
+            ])
+            # Project back to original per-group channel size, then transpose to [B, Cg, L]
+            self.q_out_projs = nn.ModuleList([
+                nn.Linear(self.n_quant_levels, self.group_dim, bias=True)
+                for _ in range(self.groups)
+            ])
 
         # Final 1x1 to ensure we return to the original input channel count if needed
         last_out = rev_channels[-1]
@@ -542,23 +537,26 @@ class Autoencoder1D(nn.Module):
             x = self.pre_q_snake(x)
 
 
-        # Split channels into G groups: each chunk [B, Cg, L]
-        chunks = torch.chunk(x, self.groups, dim=1)
+        # Split channels into G groups: each chunk [B, L, Cg]
+        x = x.transpose(1, 2)
+        chunks = torch.chunk(x, self.groups, dim=2)
 
         q_chunks = []
         all_indices = []
 
         for g in range(self.groups):
             zg = chunks[g]  # [B, Cg, L]
-            zg = self.q_in_projs[g](zg)  # [B, L, Dq] via Transpose1D + Linear
+            zg = self.q_in_projs[g](zg)  # [B, L, Dq] via Linear
 
             qg, idx = self.quantizers[g](zg)  # qg: [B, L, Dq], idx: FSQ code indices
-            qg = self.q_out_projs[g](qg)  # [B, Cg, L]
+            qg = self.q_out_projs[g](qg)  # [B, L, Cg]
 
             q_chunks.append(qg)
             all_indices.append(idx)
 
-        x_q = torch.cat(q_chunks, dim=1)  # [B, Cfinal, L]
+        x_q = torch.cat(q_chunks, dim=2)  # [B, L, Cfinal]
+
+        x_q = x_q.transpose(1, 2)
 
         if self.use_pre_mixer:
             x_q = self.post_q_mixer(x_q)
@@ -583,7 +581,8 @@ class Autoencoder1D(nn.Module):
 
         z = self.encode(x)
 
-        z, _ = self.quantize(z)
+        if self.use_quantizer:
+            z, _ = self.quantize(z)
 
         y = self.decode(z)
         return y, z
