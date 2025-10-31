@@ -13,8 +13,8 @@ model:
     
   # UNet Configuration targeting ~30M parameters
   unet_config:
-    in_ch: null              # Will be automatically calculated as 3 * (n_fft//2 + 1) = 3 * 1025 = 3075
-    out_ch: null             # Will be automatically calculated as 3 * (n_fft//2 + 1) = 3075
+    in_ch: null              # Will be automatically calculated as n_audio_channels
+    out_ch: null             # Will be automatically calculated as n_audio_channels
     base_ch: 96              # Base channel count to keep parameter count in check
     depth: 5                 # Depth of U-Net (with downsampling/upsampling)
     ch_mults: [1, 2, 3, 3, 3]  # Channel multipliers for each level

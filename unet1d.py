@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.utils import weight_norm, remove_weight_norm
+from models_ae import CBAM1d, ChannelAttention1d
 
 # Scripting this brings model speed up 1.4x
 @torch.jit.script
@@ -69,6 +70,22 @@ def act_fn(name='lrelu', channels=None):
 # Blocks
 # -----------------------------
 
+class AttentionGate1d(nn.Module):
+    def __init__(self, ch_g, ch_x, ch_int=None):
+        super().__init__()
+        if ch_int is None:
+            ch_int = max(1, min(ch_g, ch_x) // 2)
+        self.W_g = nn.Conv1d(ch_g, ch_int, 1, bias=True)
+        self.W_x = nn.Conv1d(ch_x, ch_int, 1, bias=True)
+        self.psi  = nn.Conv1d(ch_int, 1, 1, bias=True)
+        self.act  = nn.ReLU(inplace=True)
+        self.sig  = nn.Sigmoid()
+
+    def forward(self, x, g):
+        a = self.W_g(g) + self.W_x(x)
+        a = self.sig(self.psi(self.act(a)))
+        return x * a
+
 class DepthwiseSeparableConv1d(nn.Module):
     # Optional: efficient conv block (depthwise + pointwise), both with weight norm
     def __init__(self, ch_in, ch_out, k=7, s=1, d=1, norm='gn', act='lrelu'):
@@ -116,28 +133,58 @@ class DoubleConv1d(nn.Module):
 
 class DownBlock1d(nn.Module):
     # Returns (x_down, skip)
-    def __init__(self, ch_in, ch_out, k=7, norm='gn', act='lrelu', separable=False):
+    def __init__(self, ch_in, ch_out, k=7, norm='gn', act='lrelu', separable=False, channel_attn="se"):
         super().__init__()
         self.pre = DoubleConv1d(ch_in, ch_out, k=k, d1=1, d2=1, norm=norm, act=act, separable=separable)
         # stride=2 downsample with weight-normed conv
         self.down = wn_conv1d(ch_out, ch_out, k=4, s=2, p=1, d=1)
+        self.channel_attn = channel_attn
+
+        if self.channel_attn is None:
+            self.ca_block = nn.Identity()
+        if self.channel_attn == "se":
+            self.ca_block = ChannelAttention1d(ch_out, 16)
+        elif self.channel_attn == "cbam":
+            self.ca_block = CBAM1d(ch_out,16,7)
 
     def forward(self, x):
         skip = self.pre(x)
+
+        skip = self.ca_block(skip)
+
         x = self.down(skip)
         return x, skip
 
+
+
+
 class UpBlock1d(nn.Module):
     # Takes x (low-res) and skip, upsamples then fuses
-    def __init__(self, ch_in, ch_skip, ch_out, k=7, norm='gn', act='lrelu', separable=False, use_deconv=True):
+    def __init__(self, ch_in, ch_skip, ch_out, k=7, norm='gn', act='lrelu', separable=False, use_deconv=True, channel_attn="se", use_attn_gate = False):
         super().__init__()
         self.use_deconv = use_deconv
+        self.channel_attn = channel_attn
+        self.use_attn_gate = use_attn_gate
         if use_deconv:
             self.up = wn_deconv1d(ch_in, ch_out, k=4, s=2, p=1)
         else:
-            self.up = nn.Upsample(scale_factor=2, mode='nearest')
+            self.up = nn.Upsample(scale_factor=2, mode='linear', align_corners=False)
             self.proj = wn_conv1d(ch_in, ch_out, k=1, s=1, p=0, d=1)
+
+        # attention gate is owned by this block
+        if use_attn_gate:
+            self.attn_gate = AttentionGate1d(ch_g=ch_out, ch_x=ch_skip)
+        else:
+            self.attn_gate = nn.Identity()
         self.fuse = DoubleConv1d(ch_out + ch_skip, ch_out, k=k, d1=1, d2=1, norm=norm, act=act, separable=separable)
+
+        if self.channel_attn is None:
+            self.ca_block = nn.Identity()
+        if self.channel_attn == "se":
+            self.ca_block = ChannelAttention1d(ch_out, 16)
+        elif self.channel_attn == "cbam":
+            self.ca_block = CBAM1d(ch_out,16,7)
+
 
     def forward(self, x, skip):
         if self.use_deconv:
@@ -151,6 +198,12 @@ class UpBlock1d(nn.Module):
                 x = F.pad(x, (0, diff))
             else:
                 x = x[..., :skip.size(-1)]
+
+        x = self.ca_block(x)
+
+        if self.use_attn_gate:
+            skip = self.attn_gate(skip, x)
+
         x = torch.cat([x, skip], dim=1)
         x = self.fuse(x)
         return x
@@ -167,6 +220,10 @@ class Bottleneck1d(nn.Module):
         for b in self.blocks:
             x = b(x)
         return x
+
+
+
+
 
 # -----------------------------
 # U-Net Refiner
@@ -194,6 +251,7 @@ class UNet1DRefiner(nn.Module):
         bottleneck_dilations=(1, 2, 4, 8),
         learnable_alpha=True,
         alpha_init=0.1,
+        decoder_k=None,
     ):
         super().__init__()
         if ch_mults is None:
@@ -202,11 +260,24 @@ class UNet1DRefiner(nn.Module):
 
         # Encoder
         self.enc = nn.ModuleList()
+        self.decoder_k = k
+
+        if decoder_k is not None:
+            if decoder_k > 1:
+                print(f"Using decoder k: {decoder_k}")
+                self.decoder_k = decoder_k
+
         prev_ch = in_ch
         skips_ch = []
-        for m in ch_mults:
+
+        ch_attns = [None] * len(ch_mults)
+       # ch_attns[0] = "cbam"
+        ch_attns[(len(ch_attns) // 2) - 1] = "cbam"
+        #ch_attns[-1] = "cbam"
+
+        for idx, m in enumerate(ch_mults):
             ch_out = base_ch * m
-            self.enc.append(DownBlock1d(prev_ch, ch_out, k=k, norm=norm, act=act, separable=separable))
+            self.enc.append(DownBlock1d(prev_ch, ch_out, k=k, norm=norm, act=act, separable=separable, channel_attn=ch_attns[idx]))
             skips_ch.append(ch_out)
             prev_ch = ch_out
 
@@ -221,7 +292,7 @@ class UNet1DRefiner(nn.Module):
         for idx, m in enumerate(rev_mults):
             ch_skip = rev_skips[idx]
             ch_out = base_ch * m
-            self.dec.append(UpBlock1d(ch_in, ch_skip, ch_out, k=k, norm=norm, act=act, separable=separable, use_deconv=use_deconv))
+            self.dec.append(UpBlock1d(ch_in, ch_skip, ch_out, k=self.decoder_k, norm=norm, act=act, separable=separable, use_deconv=use_deconv, channel_attn=ch_attns[idx]))
             ch_in = ch_out
 
         # Head
@@ -269,6 +340,7 @@ class UNet1DRefiner(nn.Module):
 
         # Output head
         out = self.head(x_current)
+        out = torch.tanh(out)
         
         # Ensure output length matches input length after padding adjustments
         if out.size(-1) != x_padded.size(-1):
@@ -286,7 +358,7 @@ class UNet1DRefiner(nn.Module):
         # We'll apply the alpha scaling to the raw output before tanh, similar to the original idea
         # but without adding a base input.
         # I know about PEMDAS, but I use () for clarity
-        refined = x_padded + (out * self.alpha)
+        refined = out
         
         # Unpad to original length if necessary
         if refined.size(-1) != orig_T:

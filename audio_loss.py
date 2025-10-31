@@ -163,13 +163,13 @@ class MultiScaleMelLoss(nn.Module):
         gen_audio, ref_audio: [B, T] or [B, C, T], float in [-1, 1] typically
         Returns: total_loss, details (dict)
         """
-        gen = self._to_mono(gen_audio).to(self.device)
-        ref = self._to_mono(ref_audio).to(self.device)
+        gen = self._to_mono(gen_audio).to(self.device).float()
+        ref = self._to_mono(ref_audio).to(self.device).float()
 
         device = self.device
         dtype = gen.dtype
         for t in self.mel_bank:
-            t.to(device=device, dtype=dtype)
+            t.to(device=device, dtype=torch.float32)
             # defensive: if a window was already created on another device, move it
             if hasattr(t.spectrogram, "window") and t.spectrogram.window is not None:
                 t.spectrogram.window = t.spectrogram.window.to(device=device, dtype=dtype)
@@ -373,8 +373,8 @@ def stft_loss(y_true, y_pred, n_fft, hop_length, win_length, device, use_charbon
     spectral_conv = sc.mean()
 
     # Log-mag loss (L1 or Charbonnier)
-    log_true = torch.log(torch.clamp(mag_true, min=eps))
-    log_pred = torch.log(torch.clamp(mag_pred, min=eps))
+    log_true = torch.log1p(torch.clamp(mag_true, min=eps))
+    log_pred = torch.log1p(torch.clamp(mag_pred, min=eps))
     
     if use_charbonnier:
         mag_loss = charbonnier_loss(log_true, log_pred, charbonnier_eps)
@@ -384,7 +384,7 @@ def stft_loss(y_true, y_pred, n_fft, hop_length, win_length, device, use_charbon
     return spectral_conv + mag_loss
 
 
-def mr_stft_loss(y_true, y_pred, h, device):
+def mr_stft_loss(y_true, y_pred, h, device, cap=100.0):
     if y_true.dim() == 3 and y_true.size(1) > 1:
         y_true = y_true.mean(dim=1)
     if y_pred.dim() == 3 and y_pred.size(1) > 1:
@@ -411,7 +411,7 @@ def mr_stft_loss(y_true, y_pred, h, device):
         total /= len(n_ffts)
 
     # prevent training from eating shit early on, as the raw loss value can be like 5-10k+ in the first few thousand steps.
-    total = torch.clamp(total, max=100.0)
+    total = torch.clamp(total, max=cap)
     return total
 
 
@@ -557,7 +557,7 @@ class AudioLoss(nn.Module):
 
         # Compute MR-STFT loss if enabled
         if self.h.get('use_mr_stft_loss', False):
-            loss_mr_stft = mr_stft_loss(y, y_g_hat, self.h, self.device) * self.mr_stft_loss_weight
+            loss_mr_stft = mr_stft_loss(y, y_g_hat, self.h, self.device, cap=self.h.get('mr_stft_cap', 100.0)) * self.mr_stft_loss_weight
             
         loss_dict['mr_stft_loss'] = loss_mr_stft.item()
 

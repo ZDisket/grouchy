@@ -132,11 +132,11 @@ def process_audio_in_chunks(model, full_waveform, chunk_size, batch_size=8, hop_
             if autocast:
                 from torch.cuda.amp import autocast as amp_autocast
                 with amp_autocast():
-                    # TransAudio returns (recon, latent, stft_components, recon_components)
-                    recon, latent, stft_components, recon_components = model(batch_in_win)
+                    # TransAudio returns (recon, latent, original_components, processed_components) - now waveform components
+                    recon, latent, _, _ = model(batch_in_win)
             else:
-                # TransAudio returns (recon, latent, stft_components, recon_components)
-                recon, latent, stft_components, recon_components = model(batch_in_win)
+                # TransAudio returns (recon, latent, original_components, processed_components) - now waveform components
+                recon, latent, _, _ = model(batch_in_win)
 
             # Ensure recon length matches chunk_size
             if recon.size(-1) != chunk_size:
@@ -209,11 +209,9 @@ def load_config(config_path):
 def create_model(config, device):
     """Create TransAudio model from configuration."""
     model_config = config['model']
-    stft_config = model_config['stft_config']
     unet_config = model_config.get('unet_config', {})
     
     model = TransAudio(
-        stft_config=stft_config,
         unet_config=unet_config
     ).to(device)
     
@@ -315,14 +313,12 @@ def is_silent_batch(x, threshold=1e-6):
     return energy < threshold
 
 
-def compute_losses(x, y_g_hat, stft_components, reconstructed_components, loss_config, silent_mask=None):
+def compute_losses(x, y_g_hat, loss_config, silent_mask=None):
     """Compute all losses for the TransAudio model.
     
     Args:
         x (torch.Tensor): Original audio
         y_g_hat (torch.Tensor): Reconstructed audio from TransAudio model
-        stft_components (tuple): Original STFT components from the model
-        reconstructed_components (tuple): Reconstructed STFT components from the model
         loss_config (dict): Configuration for loss weights
         silent_mask (torch.Tensor, optional): Boolean mask for silent samples. Defaults to None.
     """
@@ -339,60 +335,28 @@ def compute_losses(x, y_g_hat, stft_components, reconstructed_components, loss_c
     # Average over channel and time dimensions
     recon_loss = recon_loss.mean(dim=(1, 2))
     
-    # STFT component losses
-    orig_log_mag, orig_cos_phase, orig_sin_phase = stft_components
-    recon_log_mag, recon_cos_phase, recon_sin_phase = reconstructed_components
-    
-    # Ensure components have matching shapes
-    min_time_frames = min(orig_log_mag.shape[-1], recon_log_mag.shape[-1])
-    orig_log_mag = orig_log_mag[..., :min_time_frames]
-    recon_log_mag = recon_log_mag[..., :min_time_frames]
-    orig_cos_phase = orig_cos_phase[..., :min_time_frames]
-    recon_cos_phase = recon_cos_phase[..., :min_time_frames]
-    orig_sin_phase = orig_sin_phase[..., :min_time_frames]
-    recon_sin_phase = recon_sin_phase[..., :min_time_frames]
-    
-    # Component-wise losses with no reduction
-    log_mag_loss = F.mse_loss(recon_log_mag, orig_log_mag, reduction='none').mean(dim=(1, 2))
-    cos_phase_loss = F.mse_loss(recon_cos_phase, orig_cos_phase, reduction='none').mean(dim=(1, 2))
-    sin_phase_loss = F.mse_loss(recon_sin_phase, orig_sin_phase, reduction='none').mean(dim=(1, 2))
-    
     # Apply silent mask if provided
     if silent_mask is not None:
         w = (~silent_mask).float()  # [B], 1 for non-silent, 0 for silent
         denom = w.sum().clamp_min(1.0)  # keep it tensor-y; avoids div-by-zero
 
         recon_loss = (recon_loss * w).sum() / denom
-        log_mag_loss = (log_mag_loss * w).sum() / denom
-        cos_phase_loss = (cos_phase_loss * w).sum() / denom
-        sin_phase_loss = (sin_phase_loss * w).sum() / denom
     else:
         recon_loss = recon_loss.mean()
-        log_mag_loss = log_mag_loss.mean()
-        cos_phase_loss = cos_phase_loss.mean()
-        sin_phase_loss = sin_phase_loss.mean()
     
     # Total loss with weights from config
-    total_loss = (
-        loss_config.get('recon_weight', 1.0) * recon_loss +
-        loss_config.get('log_mag_weight', 0.1) * log_mag_loss +
-        loss_config.get('cos_phase_weight', 0.1) * cos_phase_loss +
-        loss_config.get('sin_phase_weight', 0.1) * sin_phase_loss
-    )
+    total_loss = 0.0 * recon_loss
     
     return {
         'total': total_loss,
-        'recon': recon_loss,
-        'log_mag': log_mag_loss,
-        'cos_phase': cos_phase_loss,
-        'sin_phase': sin_phase_loss
+        'recon': recon_loss
     }
 
 
 def validate(model, val_loader, device, writer, step, training_config, dataset_config, audio_loss_fn=None):
     """Run validation and log results."""
     model.eval()
-    val_losses = {'total': 0, 'recon': 0, 'log_mag': 0, 'cos_phase': 0, 'sin_phase': 0}
+    val_losses = {'total': 0, 'recon': 0}
     val_audio_losses = {}
     
     # Determine precision settings
@@ -470,9 +434,9 @@ def validate(model, val_loader, device, writer, step, training_config, dataset_c
             # Forward pass for loss calculation using chunked audio
             if use_mixed_precision:
                 with autocast(enabled=True, dtype=torch.bfloat16 if use_bf16 else None):
-                    y_g_hat_for_loss, latent, stft_components, reconstructed_components = model(x_for_loss)
+                    y_g_hat_for_loss, latent, _, _ = model(x_for_loss)
                     losses = compute_losses(
-                        y, y_g_hat_for_loss, stft_components, reconstructed_components,  # FIXED: Compare target y with model output from x
+                        y, y_g_hat_for_loss,  # FIXED: Compare target y with model output from x
                         training_config['loss'], is_silent_batch(x_for_loss)
                     )
                     if audio_loss_fn is not None:
@@ -481,9 +445,9 @@ def validate(model, val_loader, device, writer, step, training_config, dataset_c
                         except RuntimeError:
                             audio_loss_dict = None
             else:
-                y_g_hat_for_loss, latent, stft_components, reconstructed_components = model(x_for_loss)
+                y_g_hat_for_loss, latent, _, _ = model(x_for_loss)
                 losses = compute_losses(
-                    y, y_g_hat_for_loss, stft_components, reconstructed_components,  # FIXED: Compare target y with model output from x
+                    y, y_g_hat_for_loss,  # FIXED: Compare target y with model output from x
                     training_config['loss'], is_silent_batch(x_for_loss)
                 )
                 if audio_loss_fn is not None:
@@ -568,12 +532,38 @@ def train(args):
     # Initialize AudioLoss
     audio_loss_fn = AudioLoss(training_config, device).to(device)
     
-    # Setup optimizers
-    optimizer_g = torch.optim.AdamW(
-        model.parameters(),
-        lr=training_config['learning_rate'],
-        betas=(training_config['adam_b1'], training_config['adam_b2'])
-    )
+    # Setup optimizers with different learning rates for main model and refiner
+    if hasattr(model, 'has_refiner') and model.has_refiner:
+        # Separate parameters for main model and refiner
+        main_params = []
+        refiner_params = []
+        
+        for name, param in model.named_parameters():
+            if name.startswith('refiner.'):
+                refiner_params.append(param)
+            else:
+                main_params.append(param)
+        
+        # Create parameter groups with different learning rates
+        param_groups = [
+            {'params': main_params, 'lr': training_config['learning_rate']},
+            {'params': refiner_params, 'lr': training_config['learning_rate'] / 1.0}  # 1/4th of main learning rate
+        ]
+        
+        optimizer_g = torch.optim.AdamW(
+            param_groups,
+            lr=training_config['learning_rate'],  # This is overridden by individual group lr
+            betas=(training_config['adam_b1'], training_config['adam_b2'])
+        )
+        
+        print(f"Using separate learning rates: Main model = {training_config['learning_rate']}, Refiner = {training_config['learning_rate'] / 1.0}")
+    else:
+        optimizer_g = torch.optim.AdamW(
+            model.parameters(),
+            lr=training_config['learning_rate'],
+            betas=(training_config['adam_b1'], training_config['adam_b2'])
+        )
+        print(f"Using single learning rate for all parameters: {training_config['learning_rate']}")
     
     # Create discriminators if adversarial training is enabled
     use_adversarial = training_config.get('use_adversarial', False)
@@ -686,7 +676,7 @@ def train(args):
     
     for epoch in epoch_pbar:
         epoch_start = time.time()
-        epoch_losses = {'total': 0, 'recon': 0, 'log_mag': 0, 'cos_phase': 0, 'sin_phase': 0}
+        epoch_losses = {'total': 0, 'recon': 0}
         if use_adversarial:
             epoch_losses.update({
                 'gen_adv': 0, 'feat_match': 0, 'disc_adv': 0,
@@ -720,12 +710,38 @@ def train(args):
             # Check if we just transitioned from pretraining to adversarial training
             if use_adversarial and pretrain_reset and not pretraining and not has_reset_optimizer:
                 print(f"Step {global_step}: Resetting generator optimizer after pretraining")
-                # Reset the generator optimizer
-                optimizer_g = torch.optim.AdamW(
-                    model.parameters(),
-                    lr=training_config['learning_rate'],
-                    betas=(training_config['adam_b1'], training_config['adam_b2'])
-                )
+                # Reset the generator optimizer with separate learning rates for main model and refiner
+                if hasattr(model, 'has_refiner') and model.has_refiner:
+                    # Separate parameters for main model and refiner
+                    main_params = []
+                    refiner_params = []
+                    
+                    for name, param in model.named_parameters():
+                        if name.startswith('refiner.'):
+                            refiner_params.append(param)
+                        else:
+                            main_params.append(param)
+                    
+                    # Create parameter groups with different learning rates
+                    param_groups = [
+                        {'params': main_params, 'lr': training_config['learning_rate']},
+                        {'params': refiner_params, 'lr': training_config['learning_rate'] / 1.0}  # 1/4th of main learning rate
+                    ]
+                    
+                    optimizer_g = torch.optim.AdamW(
+                        param_groups,
+                        lr=training_config['learning_rate'],  # This is overridden by individual group lr
+                        betas=(training_config['adam_b1'], training_config['adam_b2'])
+                    )
+                    
+                    print(f"After pretraining reset: Main model = {training_config['learning_rate']}, Refiner = {training_config['learning_rate'] / 1.0}")
+                else:
+                    optimizer_g = torch.optim.AdamW(
+                        model.parameters(),
+                        lr=training_config['learning_rate'],
+                        betas=(training_config['adam_b1'], training_config['adam_b2'])
+                    )
+                    print(f"After pretraining reset: Single learning rate for all parameters: {training_config['learning_rate']}")
                 has_reset_optimizer = True
             
             # Apply learning rate warmup if needed
@@ -743,11 +759,11 @@ def train(args):
             # Forward pass with mixed precision
             if use_mixed_precision:
                 with autocast(enabled=True, dtype=torch.bfloat16 if use_bf16 else None):
-                    y_g_hat, latent, stft_components, reconstructed_components = model(x)
+                    y_g_hat, latent, _, _ = model(x)
                     
                     # Compute reconstruction losses - compare model output to output
                     losses = compute_losses(
-                        y, y_g_hat, stft_components, reconstructed_components,
+                        y, y_g_hat,
                         training_config['loss'], silent_mask
                     )
                     
@@ -806,11 +822,11 @@ def train(args):
                             loss_feat_match = torch.tensor(0.0, device=device)
             else:
                 # FP32 training
-                y_g_hat, latent, stft_components, reconstructed_components = model(x)
+                y_g_hat, latent, _, _ = model(x)
                 
                 # Compute reconstruction losses - compare model output to original input
                 losses = compute_losses(
-                    y, y_g_hat, stft_components, reconstructed_components,
+                    y, y_g_hat,
                     training_config['loss'], silent_mask
                 )
                 

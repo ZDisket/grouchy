@@ -11,27 +11,26 @@ model:
     hop_length: 8          # Hop size - 1/4 of n_fft for good temporal resolution
     win_length: 16         # Window length - same as n_fft for standard hann window
     
-  # total stride = 64×  (2 × 4 × 4 × 2)
-  channels:      [512, 512, 512, 512]
-  strides:       [2,   4,   4,   2]
-
-  # moderate kernels to buy RF without big dilations
-  kernel_sizes:  [[7,9], [7,9], [5,7], [5,5]]
-
-  # two convs per block -> [d1, d2], keep d1=1 for stability
-  dilations:     [[1,4], [1,6], [1,8], [1,12]]
-
-  activation: "snake"
-  norm: "weight"
-  bias: true
-  padding_mode: "zeros"
-  post_add_activation: true
-
+  # UNet Configuration targeting ~30M parameters
+  unet_config:
+    in_ch: null                  # n_audio_channels
+    out_ch: null                 # n_audio_channels
+    base_ch: 32                  # moderate width at 44.1 kHz
+    depth: 9                     # 8 downs / 8 ups → large context, no dilations needed in blocks
+    ch_mults: [1, 2, 2, 3, 4, 4, 5, 6, 7]  # encoder levels; decoder mirrors
+    k: 15                        # larger kernels instead of block dilations
+    norm: 'weight'
+    act: 'snake'
+    separable: false
+    use_deconv: true         # Use transposed convolutions for upsampling
+    bottleneck_dilations: [1, 2, 4, 8]  # Dilated convolutions in bottleneck
+    learnable_alpha: false    # Learnable residual scaling parameter
+    alpha_init: 1.0          # Initial value for residual scaling
 
 # Dataset configuration
 dataset:
   sample_rate: 44100         # Target sample rate for audio
-  chunk_size: 44100          # Audio chunk size in samples (about 1.5 seconds at 44.1kHz)
+  chunk_size: 16384          # Audio chunk size in samples (about 1.5 seconds at 44.1kHz)
   mono: true                 # Convert to mono
   normalize: true            # Normalize to [-1, 1]
   file_extensions: [".wav", ".mp3", ".flac", ".aac", ".m4a", ".ogg"]
@@ -169,8 +168,8 @@ validation:
 
 # Inference configuration
 inference:
-  chunk_size: 44100          # Increased for 44.1kHz audio
-  overlap: 16384              # Overlap between chunks for seamless reconstruction (1/8 of chunk)
+  chunk_size: 16384          # Increased for 44.1kHz audio
+  overlap: 8192              # Overlap between chunks for seamless reconstruction (1/8 of chunk)
   batch_size: 1              # Usually 1 for inference
 
 # Architecture notes:
